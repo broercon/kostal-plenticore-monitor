@@ -148,6 +148,17 @@ npm ci
 npm test
 ```
 
+## Sicherheitskopfzeilen und Chart.js
+
+`backend/app/main.py` setzt eine Content-Security-Policy, die nur Dateien vom
+eigenen Server erlaubt. Im Frontend sind deshalb keine Inline-Skripte, keine
+`style`-Attribute und keine externen Quellen möglich (`frontend/tests/csp.test.mjs`
+prüft das). Styles aus JavaScript über `element.style` funktionieren.
+
+Chart.js liegt unverändert aus dem npm-Paket unter `frontend/vendor/`. Für ein
+Update die Datei `dist/chart.umd.min.js` der neuen Version dort ablegen und den
+Verweis in `frontend/index.html` anpassen.
+
 ## Continuous Integration
 
 Der Workflow `.github/workflows/ci.yml` führt bei Pull Requests sowie bei

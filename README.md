@@ -40,8 +40,6 @@ gemeinsam in einem Docker-Container, die Datenbank daneben.
   [Datenbank einrichten](docs/INSTALLATION.md#datenbank-einrichten))
 - Netzwerkzugriff vom Docker-Host auf den Wechselrichter
 - IP-Adresse und Gerätepasswort jedes Wechselrichters
-- Internetzugriff im Browser auf `cdnjs.cloudflare.com`, da Chart.js derzeit
-  von dort geladen wird
 
 ## Schnellstart
 

@@ -352,3 +352,24 @@ def test_every_api_route_requires_authentication():
             if not guards & set(chain(dependant)):
                 unprotected.append((route.path, method))
     assert unprotected == []
+
+
+def test_validation_error_does_not_echo_input(client):
+    """Fehlt ein Feld, stuende sonst der ganze Koerper samt Passwort in `input`."""
+    secret = "streng-geheimes-passwort"
+    for body in ({"password": secret}, {"username": "x", "password": [secret]}):
+        res = client.post("/api/auth/login", json=body)
+        assert res.status_code == 422
+        assert secret not in res.text
+        for entry in res.json()["detail"]:
+            assert set(entry) == {"type", "loc", "msg"}
+
+
+def test_security_headers_on_frontend_and_api(client):
+    for path in ("/", "/api/devices"):
+        headers = client.get(path).headers
+        assert headers["X-Content-Type-Options"] == "nosniff"
+        assert headers["X-Frame-Options"] == "DENY"
+        assert headers["Referrer-Policy"] == "no-referrer"
+        assert "script-src 'self';" in headers["Content-Security-Policy"]
+        assert "unsafe" not in headers["Content-Security-Policy"]
