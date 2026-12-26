@@ -407,18 +407,18 @@ def test_build_daily_home_breakdown_empty_without_data(client):
     assert build_daily_home_breakdown(days=1) == []
 
 
-def test_build_daily_home_breakdown_returns_objects_and_renders(client):
+def test_build_daily_home_breakdown_returns_objects_and_renders(client, frozen_now):
     """Regression: build_daily_home_breakdown muss DailyHomeBreakdownDay-
     Objekte liefern (nicht rohe Dicts), sonst schlaegt der Mail-Report mit
     'dict object has no attribute pv_kwh' fehl."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import timedelta
 
     from app.config import settings as app_settings
     from app.database import SessionLocal
     from app.models import Reading
 
     device_id = app_settings.inverters[0].id
-    now = datetime.now(timezone.utc)
+    now = frozen_now
     db = SessionLocal()
     try:
         db.add_all(
@@ -445,10 +445,8 @@ def test_build_daily_home_breakdown_returns_objects_and_renders(client):
     _ = today.pv_kwh  # Attributzugriff darf nicht fehlschlagen
 
     # End-to-End: der Report muss mit echten Breakdown-Daten rendern.
-    from datetime import datetime as _dt
-
     subject, body = daily_report.build_report_html(
-        [], {}, [], today, [], _NO_FORECAST, _dt.now(timezone.utc), "Europe/Berlin",
+        [], {}, [], today, [], _NO_FORECAST, now, "Europe/Berlin",
     )
     assert "PV" in body
 

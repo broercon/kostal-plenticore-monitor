@@ -9,7 +9,9 @@ from datetime import datetime, timedelta, timezone
 
 from typing import Literal
 
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Response, status
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 
@@ -256,6 +258,39 @@ async def no_cache_headers(request, call_next):
     else:
         response.headers["Cache-Control"] = "no-cache"
     return response
+
+
+# Alles kommt vom eigenen Server, auch Chart.js (frontend/vendor/). Kein
+# 'unsafe-inline' noetig: Die Seiten enthalten weder Inline-Skripte noch
+# style-Attribute, und element.style.* im JavaScript faellt nicht unter die CSP.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; "
+    "img-src 'self' data:; object-src 'none'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'"
+)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Kein Strict-Transport-Security: Im Heimnetz laeuft die App auch ohne
+    HTTPS. Wer sie ueber einen HTTPS-Reverse-Proxy betreibt, setzt es dort."""
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Meldet ungueltige Eingaben, ohne sie zu wiederholen. FastAPI schickt
+    sonst je Fehler `input` mit; fehlt ein Pflichtfeld, ist das der ganze
+    Anfragekoerper, beim Login also samt Passwort."""
+    detail = [{"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
+    return JSONResponse({"detail": detail}, status_code=422)
 
 
 @app.post("/api/auth/login", response_model=MeOut)

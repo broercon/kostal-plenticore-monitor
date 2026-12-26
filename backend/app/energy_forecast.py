@@ -825,7 +825,10 @@ def choose_training(
             round(100 * forecast_error / actual_total, 1) if actual_total > 0 else None
         ),
     }
-    if forecast_error < actual_error * 0.99:
+    # Sind beide Fehler praktisch null, entscheidet sonst das Rundungsrauschen
+    # der Matrixrechnung, das von CPU zu CPU verschieden ist.
+    noise = actual_total * 1e-6
+    if forecast_error < actual_error * 0.99 and actual_error - forecast_error > noise:
         merged = merge_forecast_training(actual_weather, forecast_weather)
         return merged, replace(
             select_model(merged), weather_basis="vorhersage", basis_comparison=comparison

@@ -34,6 +34,7 @@ services:
 
     networks:
       - dbnet
+      - mailserver
 
 networks:
   # Gemeinsames Netzwerk des PostgreSQL-Stacks. Wird dort angelegt, hier
@@ -43,3 +44,9 @@ networks:
   dbnet:
     external: true
     name: dbnet
+  # Netzwerk des Mail-Dienstes (~/infrastruktur/Mailserver). Darueber ist die
+  # REST-API unter http://mail-api:8080/send erreichbar. Die Ports des
+  # Mail-Dienstes sind nur an 127.0.0.1 gebunden, die LAN-Adresse geht nicht.
+  mailserver:
+    external: true
+    name: mailserver_default
