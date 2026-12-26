@@ -33,7 +33,7 @@ export function makeBackend({ historyDelayMs = () => 0, historyPv = () => null }
     const device = url.searchParams.get("device_id") || "";
     switch (path) {
       case "/api/auth/me":
-        return { id: 1, username: "test", role: "user", must_change_password: false };
+        return { id: 1, username: "test", role: "user", must_change_password: false, version: "v1.2.3" };
       case "/api/devices":
         return [
           { id: "wr1", name: "WR1", host: "h1" },

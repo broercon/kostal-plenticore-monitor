@@ -137,6 +137,7 @@ Mail-Konfigurationsdaten und muss daher vertraulich behandelt werden.
 - [Betrieb, Logs und Backup](docs/OPERATIONS.md)
 - [API-Referenz](docs/API.md)
 - [Entwicklung und Tests](docs/DEVELOPMENT.md)
+- [Änderungen je Version](CHANGELOG.md)
 
 ## Sicherheit
 

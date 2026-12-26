@@ -312,6 +312,7 @@ def post_login(payload: LoginIn, response: Response) -> MeOut:
         username=user.username,
         role=user.role,
         must_change_password=user.must_change_password,
+        version=settings.version,
     )
 
 
@@ -328,6 +329,7 @@ def get_me(user: User = Depends(auth.get_current_user_allow_password_change)) ->
         username=user.username,
         role=user.role,
         must_change_password=user.must_change_password,
+        version=settings.version,
     )
 
 

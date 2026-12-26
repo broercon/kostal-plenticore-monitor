@@ -200,6 +200,7 @@ async function checkAuth() {
 
   const roleLabel = state.currentUser.role === "admin" ? "Admin" : "Betreiber";
   el("user-info").textContent = `${state.currentUser.username} (${roleLabel})`;
+  el("app-version").textContent = `Version ${state.currentUser.version}`;
 
   if (state.currentUser.role === "admin") {
     el("admin-area-btn").classList.remove("hidden");

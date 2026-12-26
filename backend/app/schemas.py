@@ -211,6 +211,7 @@ class MeOut(BaseModel):
     username: str
     role: str
     must_change_password: bool
+    version: str
 
 
 class ChangePasswordIn(BaseModel):

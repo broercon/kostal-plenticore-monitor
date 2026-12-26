@@ -3,6 +3,9 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+      args:
+        # Setzt scripts/ausrollen.sh aus dem Git-Tag.
+        APP_VERSION: ${APP_VERSION:-unbekannt}
     container_name: kostal-monitor
     restart: unless-stopped
     ports:

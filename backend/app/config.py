@@ -90,6 +90,8 @@ def _load_inverters_from_env() -> list[InverterConfig]:
 
 class Settings:
     def __init__(self) -> None:
+        # Kommt aus dem Git-Tag ins Image, siehe scripts/ausrollen.sh.
+        self.version = os.environ.get("APP_VERSION") or "unbekannt"
         self.config_path = Path(os.environ.get("CONFIG_PATH", "/app/config/inverters.json"))
         # Verzeichnis fuer alles, was die App dauerhaft auf die Platte legt -
         # inzwischen nur noch die Logdateien (die Messwerte liegen in der

@@ -49,6 +49,34 @@ Wechselrichter nachts nur schläft, ist der Neustart unschädlich – es wird
 dann einfach weiter erfolglos versucht, bis das Gerät morgens wieder
 antwortet.
 
+## Versionen und Releases
+
+Maßgeblich ist das Git-Tag (`vMAJOR.MINOR.PATCH`), eine zweite Versionsangabe
+im Code gibt es bewusst nicht:
+
+- PATCH: Fehlerbehebungen
+- MINOR: neue Funktionen
+- MAJOR: Änderungen, die beim Update Handarbeit verlangen
+
+Die laufende Version steht im Dashboard unten auf der Seite. Ein Release:
+
+1. In `CHANGELOG.md` den Abschnitt der neuen Version anlegen und die Änderung
+   per Pull Request nach `master` bringen.
+2. `git switch master && git pull`
+3. `git tag -a v1.0.1 -m "Version 1.0.1" && git push origin v1.0.1`
+4. `gh release create v1.0.1 --verify-tag --title "v1.0.1" --notes "..."`
+5. `./scripts/ausrollen.sh`
+
+`ausrollen.sh` baut das Image, startet den Container neu und nennt das Image
+zusätzlich nach der Version. Ein einfaches `docker compose up -d --build`
+funktioniert weiterhin, zeigt aber „Version unbekannt“. Zurück auf eine frühere
+Version:
+
+```bash
+docker tag kostal-plenticore-monitor-kostal-monitor:v1.0.0 kostal-plenticore-monitor-kostal-monitor:latest
+docker compose up -d --no-build
+```
+
 ## Logs
 
 Neben den Docker-Logs schreibt die Anwendung nach

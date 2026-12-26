@@ -19,6 +19,12 @@ ENV DATA_DIR=/app/data \
     AUTO_IMPORT_DAYS=35 \
     GRID_POWER_INVERTED=false
 
+# Version aus "git describe", gesetzt von scripts/ausrollen.sh. Steht am Ende,
+# damit eine neue Version nicht den Cache der Schichten darueber verwirft.
+ARG APP_VERSION=unbekannt
+ENV APP_VERSION=${APP_VERSION}
+LABEL org.opencontainers.image.version=${APP_VERSION}
+
 EXPOSE 8000
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
