@@ -8,6 +8,11 @@ test("Admin-Button ist fuer Nicht-Admins ausgeblendet", async () => {
   assert.ok(app.document.getElementById("admin-area-btn").classList.contains("hidden"));
 });
 
+test("Version steht am Seitenende", async () => {
+  const app = await bootApp({ fetchHandler: makeBackend() });
+  assert.equal(app.document.getElementById("app-version").textContent, "Version v1.2.3");
+});
+
 test("Prognosekonfiguration enthaelt nur Aktivierung und Koordinaten", async () => {
   const base = makeBackend();
   let savedPayload = null;

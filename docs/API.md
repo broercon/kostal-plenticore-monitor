@@ -27,8 +27,8 @@ curl -b cookies.txt http://localhost:8000/api/devices
   Passwort (Zähler im Speicher, ein Neustart setzt ihn zurück).
 - `POST /api/auth/logout` – löscht die aktuelle serverseitige Sitzung und
   das Cookie.
-- `GET /api/auth/me` – liefert `id`, `username`, `role` und
-  `must_change_password`. Solange dieses Flag gesetzt ist, antworten alle
+- `GET /api/auth/me` – liefert `id`, `username`, `role`, die laufende
+  `version` und `must_change_password`. Solange dieses Flag gesetzt ist, antworten alle
   anderen Endpunkte (außer `change-password` und `logout`) mit `403`.
 - `POST /api/auth/change-password` – erwartet `current_password` und ein
   `new_password` mit 12 bis 256 Zeichen. Bei Erfolg werden alle Sitzungen

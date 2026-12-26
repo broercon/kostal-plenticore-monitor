@@ -373,3 +373,16 @@ def test_security_headers_on_frontend_and_api(client):
         assert headers["Referrer-Policy"] == "no-referrer"
         assert "script-src 'self';" in headers["Content-Security-Policy"]
         assert "unsafe" not in headers["Content-Security-Policy"]
+
+
+def test_me_reports_running_version(client, monkeypatch):
+    monkeypatch.setattr(auth.settings, "version", "v1.2.3")
+    make_user("version-test", "correct-horse-battery-staple")
+    client.post(
+        "/api/auth/login",
+        json={"username": "version-test", "password": "correct-horse-battery-staple"},
+    )
+    assert client.get("/api/auth/me").json()["version"] == "v1.2.3"
+    # Ohne Anmeldung verraet die App ihre Version nicht.
+    client.cookies.clear()
+    assert "v1.2.3" not in client.get("/api/auth/me").text
