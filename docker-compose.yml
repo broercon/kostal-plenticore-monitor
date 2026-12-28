@@ -9,7 +9,9 @@ services:
     container_name: kostal-monitor
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      # Ohne BIND_ADDRESS auf allen Adressen des Hosts. Docker umgeht dabei
+      # Firewalls wie ufw, siehe docs/INSTALLATION.md, Abschnitt "Starten".
+      - "${BIND_ADDRESS:+${BIND_ADDRESS}:}8000:8000"
     environment:
       # PFLICHT. Fertiger Connection-String der PostgreSQL-Datenbank, z.B.
       #   DATABASE_URL=postgresql://kostal_app:...@postgres:5432/kostal_app

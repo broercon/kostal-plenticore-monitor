@@ -106,6 +106,7 @@ Die wichtigsten Werte sind:
 | `AUTO_IMPORT_HISTORY` | `true` | Historienabgleich beim Start |
 | `AUTO_IMPORT_DAYS` | `35` | Zeitraum des automatischen Imports |
 | `GRID_POWER_INVERTED` | `false` | Vertauscht Netzbezug und Einspeisung |
+| `BIND_ADDRESS` | leer (alle Adressen) | Adresse des Hosts, an der Port 8000 lauscht |
 
 Bei mehreren Wechselrichtern muss genau das Gerät mit dem echten
 Netzzähler/KSEM über `has_grid_meter: true` markiert werden. Die ausführliche

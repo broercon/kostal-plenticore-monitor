@@ -2,6 +2,13 @@
 
 Änderungen je Version. Vergabe der Nummern: [docs/OPERATIONS.md](docs/OPERATIONS.md#versionen-und-releases).
 
+## v1.1.0 – 2026-12-28
+
+### Neu
+
+- `BIND_ADDRESS` in der `.env` beschränkt Port 8000 auf eine Adresse des
+  Hosts. Ohne die Angabe lauscht er wie bisher auf allen Adressen
+
 ## v1.0.0 – 2026-12-27
 
 Erste Version mit Nummer. Der Funktionsumfang steht im [README](README.md#funktionen).

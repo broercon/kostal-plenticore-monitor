@@ -148,6 +148,7 @@ an den Container weiter:
 | `AUTO_IMPORT_HISTORY` | `true` | Automatischen Historienabgleich beim Start aktivieren |
 | `AUTO_IMPORT_DAYS` | `35` | Importzeitraum; `0`, `all` oder `unbegrenzt` bedeutet maximal verfügbar |
 | `GRID_POWER_INVERTED` | `false` | Vorzeichen von Netzbezug/Einspeisung global umkehren |
+| `BIND_ADDRESS` | leer (alle Adressen) | Adresse des Hosts, an der Port 8000 lauscht |
 | `DAILY_REPORT_ENABLED` | `true` | Täglichen Bericht grundsätzlich aktivieren |
 | `DAILY_REPORT_TIME` | `19:00` | Versandzeit in lokaler Zeitzone |
 | `DAILY_REPORT_RECIPIENTS` | leer | Kommagetrennte Empfänger |
@@ -236,6 +237,13 @@ docker compose up -d --build
 Danach ist das Dashboard unter `http://<ip-des-servers>:8000` erreichbar,
 z.B. `http://localhost:8000` wenn es lokal läuft, oder `http://<raspberry-ip>:8000`
 wenn es auf einem Raspberry Pi/NAS/Home-Server läuft.
+
+Port 8000 lauscht dabei auf allen Adressen des Hosts. Docker umgeht Firewalls
+wie ufw, der Port ist also auch dann im ganzen Heimnetz offen, wenn die
+Firewall ihn sperrt. Mit `BIND_ADDRESS` in der `.env` lässt er sich auf eine
+Adresse beschränken: `127.0.0.1` für einen Reverse Proxy auf demselben Host,
+sonst z.B. die VPN-Adresse des Hosts. Das Dashboard ist dann nur noch unter
+dieser Adresse erreichbar.
 
 ### Logs ansehen
 
