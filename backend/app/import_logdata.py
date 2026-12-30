@@ -41,7 +41,8 @@ import asyncio
 import csv
 import io
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -343,36 +344,18 @@ def main() -> None:
         )
         return
 
-    inserted, updated, skipped = import_rows(
-        args.device_id, args.device_name or args.device_id, rows
-    )
-    if inserted > 0 or updated > 0:
-        # Der automatische Import invalidiert beide abgeleiteten Caches in
-        # auto_import.py. Der hier dokumentierte manuelle --commit-Pfad muss
-        # dasselbe tun, sonst bleiben bereits berechnete Tages- bzw.
-        # Stundenwerte trotz der gerade importierten Rohdaten unveraendert.
-        from .config import settings
-        from .daily_summary import invalidate_energy_cache
-        from .energy_forecast import invalidate_hourly_pv_cache
+    result = import_rows(args.device_id, args.device_name or args.device_id, rows)
+    # Wie der automatische Import: ohne das blieben bereits berechnete Tages-
+    # bzw. Stundenwerte trotz der gerade importierten Rohdaten unveraendert.
+    from .auto_import import invalidate_caches
 
-        local_tz = ZoneInfo(settings.timezone_name)
-        imported_dates = [row["timestamp"].astimezone(local_tz).date() for row in rows]
-        start_date = min(imported_dates)
-        end_date = max(imported_dates)
-        try:
-            invalidate_energy_cache(start_date, end_date)
-        except Exception:  # noqa: BLE001
-            logger.exception("Konnte Energie-Zeitraum-Cache nach Import nicht invalidieren")
-        try:
-            invalidate_hourly_pv_cache(start_date, end_date)
-        except Exception:  # noqa: BLE001
-            logger.exception("Konnte stuendlichen PV-Historie-Cache nach Import nicht invalidieren")
+    invalidate_caches(result.changed_days, args.device_name or args.device_id)
     logger.info(
         "Import fertig: %d neue Zeilen gespeichert, %d bestehende Zeilen "
         "nachtraeglich befuellt, %d unveraendert.",
-        inserted,
-        updated,
-        skipped,
+        result.inserted,
+        result.updated,
+        result.skipped,
     )
 
 
@@ -392,9 +375,22 @@ ROW_FIELDS = [
 IMPORT_BATCH_ROWS = 1000
 
 
-def import_rows(device_id: str, device_name: str, rows: list[dict]) -> tuple[int, int, int]:
-    """Schreibt geparste Logdaten-Zeilen in die DB. Gibt (inserted, updated,
-    skipped) zurueck.
+# Ein Messwert wirkt bis zu 30 Minuten weit (groesste Luecke, ueber die noch
+# integriert wird, siehe aggregation.MAX_INTEGRATION_GAP_HOURS). Kurz vor oder
+# nach Mitternacht aendert er deshalb auch den Nachbartag.
+_NEIGHBOUR_REACH = timedelta(minutes=30)
+
+
+class ImportResult(NamedTuple):
+    inserted: int
+    updated: int
+    skipped: int
+    # Lokale Kalendertage, deren Auswertungen sich geaendert haben koennen.
+    changed_days: frozenset[date] = frozenset()
+
+
+def import_rows(device_id: str, device_name: str, rows: list[dict]) -> ImportResult:
+    """Schreibt geparste Logdaten-Zeilen in die DB.
 
     Fuer bereits vorhandene Zeitstempel werden NUR Felder nachtraeglich
     befuellt, die dort aktuell NULL sind (z.B. weil ein frueherer Import mit
@@ -406,8 +402,16 @@ def import_rows(device_id: str, device_name: str, rows: list[dict]) -> tuple[int
     """
     from sqlalchemy import select
 
+    from .config import settings
     from .database import SessionLocal, init_db
     from .models import Reading
+
+    local_tz = ZoneInfo(settings.timezone_name)
+    changed_days: set[date] = set()
+
+    def mark_changed(ts: datetime) -> None:
+        for moment in (ts - _NEIGHBOUR_REACH, ts + _NEIGHBOUR_REACH):
+            changed_days.add(moment.astimezone(local_tz).date())
 
     init_db()
     session = SessionLocal()
@@ -446,6 +450,7 @@ def import_rows(device_id: str, device_name: str, rows: list[dict]) -> tuple[int
                     session.add(new_reading)
                     existing_by_ts[ts] = new_reading  # Schutz gegen Duplikate in derselben Datei
                     inserted += 1
+                    mark_changed(ts)
                     continue
 
                 changed = False
@@ -455,6 +460,7 @@ def import_rows(device_id: str, device_name: str, rows: list[dict]) -> tuple[int
                         changed = True
                 if changed:
                     updated += 1
+                    mark_changed(ts)
                 else:
                     skipped += 1
 
@@ -465,7 +471,7 @@ def import_rows(device_id: str, device_name: str, rows: list[dict]) -> tuple[int
             session.expunge_all()
 
         session.commit()
-        return inserted, updated, skipped
+        return ImportResult(inserted, updated, skipped, frozenset(changed_days))
     finally:
         session.close()
 

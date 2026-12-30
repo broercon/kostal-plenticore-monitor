@@ -674,9 +674,15 @@ Tabelle `daily_energy_cache` zwischengespeichert - nur "heute" (der noch
 laufende, sich ändernde Tag) wird bei jeder Anfrage frisch berechnet.
 
 Ein [nachträglicher Logdaten-Import](DATA_IMPORT.md), der rückwirkend Messwerte
-für vergangene Tage ergänzt, invalidiert automatisch die betroffenen
-Cache-Einträge (siehe `app/auto_import.py`), damit sich geänderte
-Altdaten auch tatsächlich in den Übersichten niederschlagen.
+für vergangene Tage ergänzt, invalidiert automatisch die Cache-Einträge
+der Tage mit neuen oder ergänzten Messwerten (siehe `app/auto_import.py`),
+damit sich geänderte Altdaten auch tatsächlich in den Übersichten
+niederschlagen.
+
+Fehlende Tage berechnet immer nur eine Anfrage, und zwar in Blöcken von
+höchstens sieben Tagen. Gleichzeitige Anfragen warten und lesen danach den
+Cache. Das begrenzt den Speicherbedarf, wenn das Dashboard nach einem Import
+mehrere Auswertungen auf einmal abruft.
 
 Dass lesende Zugriffe (Dashboard/API) und der alle paar Sekunden
 schreibende Poller sich nicht gegenseitig blockieren, erledigt PostgreSQL
@@ -698,7 +704,7 @@ der Tabelle `hourly_pv_cache` zwischengespeichert (siehe
 `energy_forecast.load_hourly_pv_history`); nur die gerade laufende Stunde
 wird weiterhin bei jedem Aufruf frisch berechnet. Ein nachträglicher
 [Logdaten-Import](DATA_IMPORT.md) invalidiert auch diesen Cache automatisch
-für den betroffenen Zeitraum (`energy_forecast.invalidate_hourly_pv_cache`,
+für die betroffenen Tage (`energy_forecast.invalidate_hourly_pv_cache`,
 aufgerufen aus `app/auto_import.py`).
 
 ### Prognose-Balkendiagramme (Heute/Morgen/Gestern): Aufschlüsselung je Wechselrichter

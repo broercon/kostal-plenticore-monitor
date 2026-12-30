@@ -2,7 +2,7 @@
 bereits gespeicherten Messwerten."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import event, select
 
@@ -58,7 +58,7 @@ def test_inserts_fills_gaps_and_keeps_live_values(client):
         ],
     )
 
-    assert tuple(counts)[:3] == (1, 1, 1)
+    assert counts[:3] == (1, 1, 1)
     assert [(r.home_power_w, r.pv_power_w) for r in _stored()] == [
         (100.0, 10.0),
         (200.0, 50.0),
@@ -71,8 +71,8 @@ def test_duplicates_across_batches_and_repeated_import(client, monkeypatch):
     monkeypatch.setattr(import_logdata, "IMPORT_BATCH_ROWS", 2)
     rows = [_row(m, pv_power_w=1.0) for m in (0, 5, 10, 0, 15)]  # 0 doppelt, anderer Block
 
-    assert tuple(import_rows("wr1", "WR 1", rows))[:3] == (4, 0, 1)
-    assert tuple(import_rows("wr1", "WR 1", rows))[:3] == (0, 0, 5)
+    assert import_rows("wr1", "WR 1", rows)[:3] == (4, 0, 1)
+    assert import_rows("wr1", "WR 1", rows)[:3] == (0, 0, 5)
     assert len(_stored()) == 4
 
 
@@ -94,3 +94,25 @@ def test_does_not_load_unrelated_readings(client):
     finally:
         event.remove(Reading, "load", on_load)
     assert len(loaded) == 1
+
+
+def test_reports_only_days_with_changes(client):
+    _seed(0, pv_power_w=1.0)  # 1.5., unveraendert
+    _seed(24 * 60, home_power_w=1.0)  # 2.5., pv wird befuellt
+
+    result = import_rows(
+        "wr1",
+        "WR 1",
+        [
+            _row(0, pv_power_w=9.0),
+            _row(24 * 60, pv_power_w=9.0),
+            _row(72 * 60, pv_power_w=9.0),  # 4.5., neu
+        ],
+    )
+    assert result.changed_days == {date(2026, 5, 2), date(2026, 5, 4)}
+
+
+def test_reading_near_local_midnight_also_changes_the_neighbour_day(client):
+    # 22:10 UTC = 00:10 Uhr Europe/Berlin am 2.5.
+    result = import_rows("wr1", "WR 1", [_row(12 * 60 + 10, pv_power_w=1.0)])
+    assert result.changed_days == {date(2026, 5, 1), date(2026, 5, 2)}

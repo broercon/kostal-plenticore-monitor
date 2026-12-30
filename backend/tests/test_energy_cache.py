@@ -343,6 +343,7 @@ def test_import_invalidates_cache_only_when_rows_actually_changed(client, monkey
             "inserted": 0,
             "updated": 0,
             "skipped": 100,
+            "changed_days": frozenset(),
         }
 
     monkeypatch.setattr(auto_import, "_import_one_device", fake_import_no_change)
@@ -362,10 +363,17 @@ def test_import_invalidates_cache_only_when_rows_actually_changed(client, monkey
             "inserted": 42,
             "updated": 3,
             "skipped": 10,
+            "changed_days": frozenset({date(2026, 2, 2), date(2026, 2, 4), date(2026, 2, 5)}),
         }
 
     monkeypatch.setattr(auto_import, "_import_one_device", fake_import_with_new_rows)
     auto_import._state["running"] = True
     asyncio.run(auto_import._run_import_body())
-    assert invalidated == [(date(2026, 2, 1), date(2026, 2, 5))]
-    assert hourly_invalidated == [(date(2026, 2, 1), date(2026, 2, 5))]
+    # Nur die geaenderten Tage, nicht der ganze Zeitraum 1.-5.2.
+    expected = [
+        (date(2026, 2, 2), date(2026, 2, 2)),
+        (date(2026, 2, 4), date(2026, 2, 5)),
+    ]
+    assert invalidated == expected
+    assert hourly_invalidated == expected
+    assert "changed_days" not in auto_import.get_import_status()["results"][0]

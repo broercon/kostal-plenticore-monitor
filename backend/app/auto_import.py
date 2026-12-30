@@ -30,13 +30,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
+from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from .config import InverterConfig, settings
 from .battery_sizing import invalidate_battery_sizing_cache
 from .daily_summary import invalidate_energy_cache
 from .energy_forecast import invalidate_hourly_pv_cache
-from .import_logdata import _download, import_rows, parse_logdata
+from .import_logdata import ImportResult, _download, import_rows, parse_logdata
+from .timeutil import day_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -90,13 +92,13 @@ def trigger_manual_import() -> bool:
     return True
 
 
-def _parse_and_import(raw: str, device_id: str, device_name: str) -> tuple[int, int, int]:
+def _parse_and_import(raw: str, device_id: str, device_name: str) -> ImportResult:
     """Laeuft in einem Worker-Thread (siehe unten), da CSV-Parsing und die
     DB-Schreibvorgaenge synchron sind und sonst den Event-Loop blockieren
     wuerden."""
     rows, _meta = parse_logdata(raw)
     if not rows:
-        return 0, 0, 0
+        return ImportResult(0, 0, 0)
     return import_rows(device_id, device_name, rows)
 
 
@@ -147,7 +149,7 @@ async def _import_one_device(cfg: InverterConfig) -> dict:
         return {**result, "status": "error", "message": str(exc)}
 
     try:
-        inserted, updated, skipped = await asyncio.to_thread(
+        inserted, updated, skipped, changed_days = await asyncio.to_thread(
             _parse_and_import, raw, cfg.id, cfg.name
         )
     except Exception as exc:  # noqa: BLE001
@@ -173,7 +175,28 @@ async def _import_one_device(cfg: InverterConfig) -> dict:
         "inserted": inserted,
         "updated": updated,
         "skipped": skipped,
+        "changed_days": changed_days,
     }
+
+
+def invalidate_caches(days: Iterable[date], device_name: str) -> None:
+    """Verwirft die gecachten Auswertungen der Tage, an denen ein Import
+    Messwerte ergaenzt hat - und nur dieser Tage. Frueher traf es bei jedem
+    Start den ganzen Abgleichs-Zeitraum (35 Tage), obwohl meist nur die Tage
+    seit dem letzten Start neue Zeilen bekommen."""
+    ranges = [(start, end - timedelta(days=1)) for start, end in day_chunks(days)]
+    for label, invalidate in (
+        ("Energie-Zeitraum-Cache", invalidate_energy_cache),
+        ("Speicher-Erweiterungs-Cache", invalidate_battery_sizing_cache),
+        ("stuendlichen PV-Historie-Cache", invalidate_hourly_pv_cache),
+    ):
+        try:
+            for first, last in ranges:
+                invalidate(first, last)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Konnte %s nach Import fuer %s nicht invalidieren", label, device_name
+            )
 
 
 async def _run_import_body() -> None:
@@ -194,50 +217,13 @@ async def _run_import_body() -> None:
         results = []
         for cfg in settings.inverters:
             result = await _import_one_device(cfg)
+            # Ohne neue/nachtraeglich befuellte Zeilen ist changed_days leer
+            # und der Cache bleibt unangetastet. Im Worker-Thread, weil das
+            # Verwerfen auf eine laufende Cache-Berechnung wartet.
+            changed_days = result.pop("changed_days", ())
             results.append(result)
-            # Nur bei tatsaechlich neuen/nachtraeglich befuellten Zeilen die
-            # betroffenen Tage aus dem Energie-Zeitraum-Cache werfen (siehe
-            # daily_summary._cached_daily_totals) - ein Lauf, der wegen der
-            # Dedup-Logik in import_logdata.py nichts Neues findet (der
-            # Normalfall bei jedem Start), soll den Cache NICHT unnoetig
-            # verwerfen. Im Worker-Thread, weil das Verwerfen auf eine
-            # laufende Cache-Berechnung wartet.
-            if result.get("status") == "ok" and (
-                (result.get("inserted") or 0) > 0 or (result.get("updated") or 0) > 0
-            ):
-                try:
-                    await asyncio.to_thread(
-                        invalidate_energy_cache,
-                        date.fromisoformat(result["range_begin"]),
-                        date.fromisoformat(result["range_end"]),
-                    )
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "Konnte Energie-Zeitraum-Cache nach Import fuer %s nicht invalidieren",
-                        cfg.name,
-                    )
-                try:
-                    await asyncio.to_thread(
-                        invalidate_battery_sizing_cache,
-                        date.fromisoformat(result["range_begin"]),
-                        date.fromisoformat(result["range_end"]),
-                    )
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "Konnte Speicher-Erweiterungs-Cache nach Import fuer %s nicht invalidieren",
-                        cfg.name,
-                    )
-                try:
-                    await asyncio.to_thread(
-                        invalidate_hourly_pv_cache,
-                        date.fromisoformat(result["range_begin"]),
-                        date.fromisoformat(result["range_end"]),
-                    )
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "Konnte stuendlichen PV-Historie-Cache nach Import fuer %s nicht invalidieren",
-                        cfg.name,
-                    )
+            if changed_days:
+                await asyncio.to_thread(invalidate_caches, changed_days, cfg.name)
         _state["results"] = results
     finally:
         _state["running"] = False
