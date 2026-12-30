@@ -254,7 +254,8 @@ def test_battery_summary_reuses_reads_and_invalidates_inverted_cache(client, fro
     monkeypatch.setattr(module, "_load_readings_range", tracked)
     monkeypatch.setattr(module, "_battery_inverted_map", lambda: {"wr1": False})
     result = module.build_battery_energy_summary()
-    assert len(calls) == 2  # Ein Historienfenster und heute fuer beide Richtungen.
+    # Jeder Block der Historie und heute nur einmal fuer beide Richtungen.
+    assert len(calls) == len(set(calls))
     assert next(p.kwh for p in result["charge_periods"] if p.key == "yesterday") == 1.0
     calls.clear()
     module.build_battery_energy_summary()

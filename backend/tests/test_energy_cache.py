@@ -24,7 +24,7 @@ from app.database import SessionLocal, engine
 from app.models import DailyEnergyCache, Reading
 
 
-def test_cached_daily_totals_computes_gap_in_one_call_then_reuses_cache(client):
+def test_cached_daily_totals_computes_gap_in_chunks_then_reuses_cache(client):
     calls: list[tuple[date, date]] = []
 
     def fake_compute(start: date, end_exclusive: date) -> dict[str, float | None]:
@@ -39,11 +39,14 @@ def test_cached_daily_totals_computes_gap_in_one_call_then_reuses_cache(client):
     earliest = date(2026, 1, 1)
     today = date(2026, 1, 10)
 
-    # Erster Aufruf: die ganze Luecke (1.1. - 9.1., "heute" separat) ist
-    # noch nicht gecacht - genau EIN Aufruf fuer die gesamte Luecke plus
-    # einer fuer "heute", nicht neun Einzelaufrufe.
+    # Erster Aufruf: die Luecke (1.1. - 9.1.) in Bloecken von hoechstens 7
+    # Tagen plus ein Aufruf fuer "heute", nicht neun Einzelaufrufe.
     result1 = _cached_daily_totals("test-field", earliest, today, fake_compute)
-    assert len(calls) == 2  # ein Aufruf fuer die Luecke, einer fuer "heute"
+    assert calls == [
+        (date(2026, 1, 1), date(2026, 1, 8)),
+        (date(2026, 1, 8), date(2026, 1, 10)),
+        (today, date(2026, 1, 11)),
+    ]
     assert result1["2026-01-01"] == 1.5
     assert result1["2026-01-09"] == 1.5
     assert result1["2026-01-10"] == 1.5  # "heute"
@@ -56,6 +59,29 @@ def test_cached_daily_totals_computes_gap_in_one_call_then_reuses_cache(client):
     assert len(calls) == 1
     assert calls[0] == (today, date(2026, 1, 11))
     assert result2 == result1
+
+
+def test_only_missing_days_are_recomputed(client):
+    """Gecachte Tage zwischen zwei Luecken werden nicht erneut geladen."""
+    calls: list[tuple[date, date]] = []
+
+    def fake_compute(start: date, end_exclusive: date) -> dict[str, float | None]:
+        calls.append((start, end_exclusive))
+        days = range((end_exclusive - start).days)
+        return {(start + timedelta(days=i)).isoformat(): 1.0 for i in days}
+
+    earliest, today = date(2026, 1, 1), date(2026, 1, 10)
+    first = _cached_daily_totals("holes", earliest, today, fake_compute)
+    invalidate_energy_cache(date(2026, 1, 2), date(2026, 1, 2))
+    invalidate_energy_cache(date(2026, 1, 6), date(2026, 1, 7))
+    calls.clear()
+
+    assert _cached_daily_totals("holes", earliest, today, fake_compute) == first
+    assert calls == [
+        (date(2026, 1, 2), date(2026, 1, 3)),
+        (date(2026, 1, 6), date(2026, 1, 8)),
+        (today, date(2026, 1, 11)),
+    ]
 
 
 def test_cached_daily_totals_never_caches_today(client):

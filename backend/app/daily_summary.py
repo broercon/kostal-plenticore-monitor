@@ -46,7 +46,7 @@ from .database import SessionLocal
 from .models import DailyEnergyCache, Reading
 from .poller import poller
 from .schemas import DailyHomeBreakdownDay, FeedInPeriod, SummaryOut
-from .timeutil import local_midnight_utc
+from .timeutil import day_chunks, local_midnight_utc
 
 # Synthetische device_id für die "Alle (Summe)"-Zeile bei mehreren
 # Wechselrichtern (siehe main.COMBINED_DEVICE_ID).
@@ -75,6 +75,11 @@ _BULK_READING_COLUMNS = [
 # (UniqueViolation -> Fehler 500). Wer warten musste, liest den Cache danach
 # erneut. "Heute" wird nie gecacht und laeuft deshalb ohne Sperre.
 _energy_cache_lock = threading.Lock()
+
+# So viele fehlende Tage werden hoechstens auf einmal geladen. Begrenzt den
+# Speicherbedarf: 35 Tage Rohmesswerte von zwei Geraeten sind rund 390.000
+# Zeilen bzw. knapp 300 MB, und "letztes Jahr" waere ein Vielfaches davon.
+_CACHE_CHUNK_DAYS = 7
 
 
 def _has_grid_meter_map() -> dict[str, bool]:
@@ -517,32 +522,29 @@ def _cached_daily_totals(
             # Erneut lesen: eine andere Anfrage kann die Luecke inzwischen
             # gefuellt haben.
             result = read_cached()
-            missing_closed_dates = sorted(all_closed_dates - result.keys())
-            if missing_closed_dates:
-                # In EINEM Rutsch nachberechnen (ein Aufruf von compute_missing über
-                # die gesamte Lücke), statt Tag für Tag einzeln - in der Praxis nur
-                # beim allerersten Aufruf nach dieser Änderung ein größerer Bereich,
-                # danach höchstens noch ein einzelner neuer Tag (der gestrige,
-                # sobald er "abgeschlossen" ist).
-                gap_start = datetime.strptime(missing_closed_dates[0], "%Y-%m-%d").date()
-                gap_end_exclusive = datetime.strptime(missing_closed_dates[-1], "%Y-%m-%d").date() + timedelta(
-                    days=1
-                )
-                fresh = compute_missing(gap_start, gap_end_exclusive)
-
+            missing = [date.fromisoformat(d) for d in all_closed_dates - result.keys()]
+            # Blockweise statt Tag für Tag (weniger Abfragen) oder am Stück
+            # (siehe _CACHE_CHUNK_DAYS). Bereits gecachte Tage zwischen zwei
+            # Lücken werden dabei nicht erneut geladen.
+            for chunk_start, chunk_end in day_chunks(missing, _CACHE_CHUNK_DAYS):
+                fresh = compute_missing(chunk_start, chunk_end)
+                now = datetime.now(timezone.utc)
                 session = SessionLocal()
                 try:
-                    now = datetime.now(timezone.utc)
-                    for date_str in missing_closed_dates:
+                    for offset in range((chunk_end - chunk_start).days):
+                        date_str = (chunk_start + timedelta(days=offset)).isoformat()
+                        result[date_str] = fresh.get(date_str)
                         session.merge(
                             DailyEnergyCache(
-                                field=field_key, date=date_str, kwh=fresh.get(date_str), computed_at=now
+                                field=field_key,
+                                date=date_str,
+                                kwh=result[date_str],
+                                computed_at=now,
                             )
                         )
                     session.commit()
                 finally:
                     session.close()
-                result.update({d: fresh.get(d) for d in missing_closed_dates})
 
     today_str = today.strftime("%Y-%m-%d")
     result[today_str] = compute_missing(today, today + timedelta(days=1)).get(today_str)
@@ -1061,26 +1063,23 @@ def _cached_home_source_breakdown(
         with _energy_cache_lock:
             # Erneut lesen, siehe _cached_daily_totals.
             cached = read_cached()
-            missing_closed_dates = missing_dates()
-            if missing_closed_dates:
-                # Wie bei _cached_daily_totals: die gesamte Luecke in EINEM Rutsch
-                # nachberechnen (ein einziger Rohdaten-Scan fuer alle Varianten
-                # zusammen), statt Tag fuer Tag oder Variante fuer Variante.
-                gap_start = datetime.strptime(missing_closed_dates[0], "%Y-%m-%d").date()
-                gap_end_exclusive = datetime.strptime(
-                    missing_closed_dates[-1], "%Y-%m-%d"
-                ).date() + timedelta(days=1)
-                rows = _load_rows_for_range(gap_start, gap_end_exclusive)
-
+            missing = [date.fromisoformat(d) for d in missing_dates()]
+            # Blockweise wie bei _cached_daily_totals; je Block EIN
+            # Rohdaten-Scan fuer alle Varianten zusammen.
+            for chunk_start, chunk_end in day_chunks(missing, _CACHE_CHUNK_DAYS):
+                rows = _load_rows_for_range(chunk_start, chunk_end)
                 fresh_by_variant = {
                     variant.name: {day["date"]: day for day in variant.compute(rows)}
                     for variant in variants
                 }
+                # Vor dem Laden des naechsten Blocks freigeben.
+                del rows
 
+                now = datetime.now(timezone.utc)
                 session = SessionLocal()
                 try:
-                    now = datetime.now(timezone.utc)
-                    for date_str in missing_closed_dates:
+                    for offset in range((chunk_end - chunk_start).days):
+                        date_str = (chunk_start + timedelta(days=offset)).isoformat()
                         for variant in variants:
                             fresh = fresh_by_variant[variant.name].get(date_str, {})
                             for out_key, field_name in variant.fields.items():
