@@ -386,6 +386,12 @@ ROW_FIELDS = [
 ]
 
 
+# So viele Logdaten-Zeilen werden auf einmal mit der Datenbank abgeglichen.
+# Frueher lud der Import dafuer ALLE Messwerte des Geraets als ORM-Objekte -
+# bei knapp 1 Mio. Zeilen rund 3 GB Arbeitsspeicher bei jedem Start.
+IMPORT_BATCH_ROWS = 1000
+
+
 def import_rows(device_id: str, device_name: str, rows: list[dict]) -> tuple[int, int, int]:
     """Schreibt geparste Logdaten-Zeilen in die DB. Gibt (inserted, updated,
     skipped) zurueck.
@@ -406,46 +412,57 @@ def import_rows(device_id: str, device_name: str, rows: list[dict]) -> tuple[int
     init_db()
     session = SessionLocal()
     try:
-        # Fuer den Abgleich unten muessen beide Seiten dieselbe Form haben
-        # (zonenbehaftet, UTC) - sonst wuerde der Vergleich
-        # existing_by_ts[ts] nie treffen und der Import saemtliche bereits
-        # vorhandenen Zeilen ein zweites Mal einfuegen.
-        existing_by_ts: dict[datetime, Reading] = {}
-        for reading in session.scalars(
-            select(Reading).where(Reading.device_id == device_id)
-        ):
-            ts = reading.timestamp
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            existing_by_ts[ts] = reading
-
         inserted = 0
         updated = 0
         skipped = 0
-        for r in rows:
-            ts = r["timestamp"]
-            existing = existing_by_ts.get(ts)
-            if existing is None:
-                new_reading = Reading(
-                    device_id=device_id,
-                    device_name=device_name,
-                    timestamp=ts,
-                    **{f: r[f] for f in ROW_FIELDS},
+        for start in range(0, len(rows), IMPORT_BATCH_ROWS):
+            batch = rows[start : start + IMPORT_BATCH_ROWS]
+            # Fuer den Abgleich unten muessen beide Seiten dieselbe Form
+            # haben (zonenbehaftet, UTC) - sonst wuerde der Vergleich
+            # existing_by_ts[ts] nie treffen und der Import saemtliche
+            # bereits vorhandenen Zeilen ein zweites Mal einfuegen.
+            existing_by_ts: dict[datetime, Reading] = {}
+            for reading in session.scalars(
+                select(Reading).where(
+                    Reading.device_id == device_id,
+                    Reading.timestamp.in_([r["timestamp"] for r in batch]),
                 )
-                session.add(new_reading)
-                existing_by_ts[ts] = new_reading  # Schutz gegen Duplikate in derselben Datei
-                inserted += 1
-                continue
+            ):
+                ts = reading.timestamp
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                existing_by_ts[ts] = reading
 
-            changed = False
-            for f in ROW_FIELDS:
-                if getattr(existing, f) is None and r[f] is not None:
-                    setattr(existing, f, r[f])
-                    changed = True
-            if changed:
-                updated += 1
-            else:
-                skipped += 1
+            for r in batch:
+                ts = r["timestamp"]
+                existing = existing_by_ts.get(ts)
+                if existing is None:
+                    new_reading = Reading(
+                        device_id=device_id,
+                        device_name=device_name,
+                        timestamp=ts,
+                        **{f: r[f] for f in ROW_FIELDS},
+                    )
+                    session.add(new_reading)
+                    existing_by_ts[ts] = new_reading  # Schutz gegen Duplikate in derselben Datei
+                    inserted += 1
+                    continue
+
+                changed = False
+                for f in ROW_FIELDS:
+                    if getattr(existing, f) is None and r[f] is not None:
+                        setattr(existing, f, r[f])
+                        changed = True
+                if changed:
+                    updated += 1
+                else:
+                    skipped += 1
+
+            # In die Datenbank schreiben (noch ohne Commit, der Import bleibt
+            # ein Ganzes) und die Objekte loslassen. Duplikate ueber
+            # Blockgrenzen hinweg findet die Abfrage des naechsten Blocks.
+            session.flush()
+            session.expunge_all()
 
         session.commit()
         return inserted, updated, skipped
