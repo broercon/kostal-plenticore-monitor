@@ -200,12 +200,14 @@ async def _run_import_body() -> None:
             # daily_summary._cached_daily_totals) - ein Lauf, der wegen der
             # Dedup-Logik in import_logdata.py nichts Neues findet (der
             # Normalfall bei jedem Start), soll den Cache NICHT unnoetig
-            # verwerfen.
+            # verwerfen. Im Worker-Thread, weil das Verwerfen auf eine
+            # laufende Cache-Berechnung wartet.
             if result.get("status") == "ok" and (
                 (result.get("inserted") or 0) > 0 or (result.get("updated") or 0) > 0
             ):
                 try:
-                    invalidate_energy_cache(
+                    await asyncio.to_thread(
+                        invalidate_energy_cache,
                         date.fromisoformat(result["range_begin"]),
                         date.fromisoformat(result["range_end"]),
                     )
@@ -215,7 +217,8 @@ async def _run_import_body() -> None:
                         cfg.name,
                     )
                 try:
-                    invalidate_battery_sizing_cache(
+                    await asyncio.to_thread(
+                        invalidate_battery_sizing_cache,
                         date.fromisoformat(result["range_begin"]),
                         date.fromisoformat(result["range_end"]),
                     )
@@ -225,7 +228,8 @@ async def _run_import_body() -> None:
                         cfg.name,
                     )
                 try:
-                    invalidate_hourly_pv_cache(
+                    await asyncio.to_thread(
+                        invalidate_hourly_pv_cache,
                         date.fromisoformat(result["range_begin"]),
                         date.fromisoformat(result["range_end"]),
                     )

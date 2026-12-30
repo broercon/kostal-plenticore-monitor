@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import threading
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -149,6 +150,12 @@ def _hour_bucket_expression():
     )
 
 
+# Nur ein Aufruf von load_hourly_pv_history() gleichzeitig: zwei parallele
+# Aufrufe wuerden sonst dieselben Stunden berechnen und beim Einfuegen in
+# hourly_pv_cache am Primaerschluessel kollidieren.
+_hourly_cache_lock = threading.Lock()
+
+
 def _raw_hourly_pv_average(
     since: datetime, until: datetime
 ) -> dict[str, dict[datetime, float]]:
@@ -199,17 +206,19 @@ def invalidate_hourly_pv_cache(start_date: date, end_date: date) -> None:
     end_exclusive = datetime.combine(
         end_date + timedelta(days=1), datetime.min.time(), tzinfo=local_tz
     ).astimezone(timezone.utc)
-    session = SessionLocal()
-    try:
-        session.execute(
-            delete(HourlyPvCache).where(
-                HourlyPvCache.hour_timestamp > start,
-                HourlyPvCache.hour_timestamp <= end_exclusive,
+    # Wartet auf eine laufende Berechnung, siehe daily_summary.invalidate_energy_cache.
+    with _hourly_cache_lock:
+        session = SessionLocal()
+        try:
+            session.execute(
+                delete(HourlyPvCache).where(
+                    HourlyPvCache.hour_timestamp > start,
+                    HourlyPvCache.hour_timestamp <= end_exclusive,
+                )
             )
-        )
-        session.commit()
-    finally:
-        session.close()
+            session.commit()
+        finally:
+            session.close()
 
 
 def load_hourly_pv_history(
@@ -228,6 +237,14 @@ def load_hourly_pv_history(
     /api/forecast/yesterday genau diese Granularitaet fuer den
     Prognose-vs-Ist-Vergleich brauchen und sonst bei jedem Dashboard-Reload
     erneut bis zu 30 Tage Rohmesswerte aggregieren wuerden."""
+    with _hourly_cache_lock:
+        return _load_hourly_pv_history(since, until)
+
+
+def _load_hourly_pv_history(
+    since: datetime, until: datetime
+) -> dict[str, dict[datetime, float]]:
+    """Rechenteil von load_hourly_pv_history(), nur mit gehaltener Sperre."""
     now = datetime.now(timezone.utc)
     closed_until = min(until, now)
     last_closed_hour = closed_until.replace(minute=0, second=0, microsecond=0)

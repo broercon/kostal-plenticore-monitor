@@ -11,14 +11,17 @@ wird.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import inspect, select
 
-from app import daily_summary
+from app import daily_summary, energy_forecast
 from app.daily_summary import _cached_daily_totals, invalidate_energy_cache
 from app.database import SessionLocal, engine
-from app.models import DailyEnergyCache
+from app.models import DailyEnergyCache, Reading
 
 
 def test_cached_daily_totals_computes_gap_in_one_call_then_reuses_cache(client):
@@ -158,6 +161,105 @@ def test_build_pv_yield_summary_second_call_only_queries_today(client, monkeypat
     assert len(calls) == 1
     span_days = (calls[0][1] - calls[0][0]).days
     assert span_days == 1
+
+
+def _run_parallel(count: int, target) -> list:
+    """Startet target() in `count` Threads gleichzeitig; Fehler schlagen durch."""
+    barrier = threading.Barrier(count)
+
+    def run():
+        barrier.wait(timeout=10)
+        return target()
+
+    with ThreadPoolExecutor(count) as pool:
+        return [f.result(timeout=30) for f in [pool.submit(run) for _ in range(count)]]
+
+
+def test_parallel_requests_compute_a_gap_only_once(client):
+    """Das Dashboard fragt mehrere Auswertungen gleichzeitig ab. Frueher
+    rechnete jede die Luecke selbst (Speicherbedarf mal Anzahl) und die
+    zweite scheiterte beim Speichern am Primaerschluessel (Fehler 500)."""
+    gap_calls: list[tuple[date, date]] = []
+    earliest, today = date(2026, 1, 1), date(2026, 1, 4)
+
+    def slow_compute(start: date, end_exclusive: date) -> dict[str, float | None]:
+        if start != today:
+            gap_calls.append((start, end_exclusive))
+            time.sleep(0.3)
+        return {f"2026-01-0{day}": 1.0 for day in range(start.day, end_exclusive.day)}
+
+    results = _run_parallel(
+        4, lambda: _cached_daily_totals("parallel-field", earliest, today, slow_compute)
+    )
+    assert gap_calls == [(earliest, today)]
+    assert all(r == results[0] for r in results)
+    assert len(results[0]) == 4
+
+
+def test_parallel_home_breakdown_requests_do_not_collide(client, monkeypatch):
+    gap_calls: list[date] = []
+    earliest, today = date(2026, 1, 1), date(2026, 1, 4)
+
+    def slow_load(start, end_exclusive, **_kwargs):
+        if start != today:
+            gap_calls.append(start)
+            time.sleep(0.3)
+        return []
+
+    monkeypatch.setattr(daily_summary, "_load_rows_for_range", slow_load)
+    variants = (daily_summary._BREAKDOWN_VARIANT, daily_summary._AUTARKY_VARIANT)
+    _run_parallel(
+        3, lambda: daily_summary._cached_home_source_breakdown(earliest, today, variants)
+    )
+    assert gap_calls == [earliest]
+
+
+def test_invalidation_waits_for_a_running_computation(client):
+    """Sonst wuerden Werte aus den alten Rohmesswerten erst NACH dem
+    Loeschen gespeichert und blieben dauerhaft stehen."""
+    started = threading.Event()
+    earliest, today = date(2026, 1, 1), date(2026, 1, 2)
+
+    def slow_compute(start: date, end_exclusive: date) -> dict[str, float | None]:
+        started.set()
+        time.sleep(0.3)
+        return {start.isoformat(): 1.0}
+
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(_cached_daily_totals, "race-field", earliest, today, slow_compute)
+        assert started.wait(timeout=10)
+        invalidate_energy_cache(earliest, earliest)
+        running.result(timeout=30)
+
+    with SessionLocal() as session:
+        assert session.get(DailyEnergyCache, ("race-field", "2026-01-01")) is None
+
+
+def test_parallel_hourly_history_requests_do_not_collide(client, monkeypatch):
+    original = energy_forecast._raw_hourly_pv_average
+
+    def slow_average(since, until):
+        result = original(since, until)
+        time.sleep(0.2)
+        return result
+
+    monkeypatch.setattr(energy_forecast, "_raw_hourly_pv_average", slow_average)
+    since = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with SessionLocal() as session:
+        session.add(
+            Reading(
+                device_id="wr1",
+                device_name="WR 1",
+                timestamp=since + timedelta(minutes=30),
+                pv_power_w=500.0,
+            )
+        )
+        session.commit()
+
+    results = _run_parallel(
+        3, lambda: energy_forecast.load_hourly_pv_history(since, since + timedelta(hours=5))
+    )
+    assert all(r["wr1"][since + timedelta(hours=1)] == 500.0 for r in results)
 
 
 # --- DB-Absicherung: WAL-Modus, timestamp-Index ----------------------------

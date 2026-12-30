@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import threading
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Sequence
@@ -66,6 +67,14 @@ _BULK_READING_COLUMNS = [
     # Fuer pure_pv_power_w(): entscheidet, ob die Batterie am PV3-String haengt.
     Reading.pv3_power_w,
 ]
+
+
+# Nur eine Berechnung fehlender Tage gleichzeitig: Das Dashboard fragt beim
+# Oeffnen rund zehn Auswertungen parallel ab. Ohne Sperre laedt jede davon
+# dieselben Rohmesswerte in den Speicher und schreibt dieselben Cache-Zeilen
+# (UniqueViolation -> Fehler 500). Wer warten musste, liest den Cache danach
+# erneut. "Heute" wird nie gecacht und laeuft deshalb ohne Sperre.
+_energy_cache_lock = threading.Lock()
 
 
 def _has_grid_meter_map() -> dict[str, bool]:
@@ -446,18 +455,23 @@ def invalidate_energy_cache(start_date: date, end_date: date) -> None:
     einem Logdaten-Import (auto_import.py), der rückwirkend Messwerte für
     diese Tage ergänzt/verändert haben könnte. Ohne das würde die nächste
     Anfrage den alten (evtl. unvollständigen) Cache-Wert weiterverwenden,
-    statt ihn aus den jetzt vollständigeren Rohmesswerten neu zu berechnen."""
-    session = SessionLocal()
-    try:
-        session.execute(
-            delete(DailyEnergyCache).where(
-                DailyEnergyCache.date >= start_date.strftime("%Y-%m-%d"),
-                DailyEnergyCache.date <= end_date.strftime("%Y-%m-%d"),
+    statt ihn aus den jetzt vollständigeren Rohmesswerten neu zu berechnen.
+
+    Wartet auf eine laufende Berechnung (_energy_cache_lock): sonst könnte
+    diese ihre noch aus den alten Rohmesswerten stammenden Werte NACH dem
+    Löschen speichern. Deshalb nicht direkt aus der Event-Loop aufrufen."""
+    with _energy_cache_lock:
+        session = SessionLocal()
+        try:
+            session.execute(
+                delete(DailyEnergyCache).where(
+                    DailyEnergyCache.date >= start_date.strftime("%Y-%m-%d"),
+                    DailyEnergyCache.date <= end_date.strftime("%Y-%m-%d"),
+                )
             )
-        )
-        session.commit()
-    finally:
-        session.close()
+            session.commit()
+        finally:
+            session.close()
 
 
 def _cached_daily_totals(
@@ -476,52 +490,59 @@ def _cached_daily_totals(
     wächst über den Tag) und wird deshalb NIE gecacht, sondern bei jedem
     Aufruf frisch berechnet - aber nur für diesen einen Tag, nicht den
     gesamten Zeitraum."""
-    session = SessionLocal()
-    try:
-        cached_rows = list(
-            session.scalars(
-                select(DailyEnergyCache).where(
-                    DailyEnergyCache.field == field_key,
-                    DailyEnergyCache.date >= earliest.strftime("%Y-%m-%d"),
-                    DailyEnergyCache.date < today.strftime("%Y-%m-%d"),
+    def read_cached() -> dict[str, float | None]:
+        session = SessionLocal()
+        try:
+            cached_rows = list(
+                session.scalars(
+                    select(DailyEnergyCache).where(
+                        DailyEnergyCache.field == field_key,
+                        DailyEnergyCache.date >= earliest.strftime("%Y-%m-%d"),
+                        DailyEnergyCache.date < today.strftime("%Y-%m-%d"),
+                    )
                 )
             )
-        )
-        result: dict[str, float | None] = {row.date: row.kwh for row in cached_rows}
-    finally:
-        session.close()
+            return {row.date: row.kwh for row in cached_rows}
+        finally:
+            session.close()
 
     num_closed_days = (today - earliest).days
     all_closed_dates = {
         (earliest + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(num_closed_days)
     }
-    missing_closed_dates = sorted(all_closed_dates - result.keys())
 
-    if missing_closed_dates:
-        # In EINEM Rutsch nachberechnen (ein Aufruf von compute_missing über
-        # die gesamte Lücke), statt Tag für Tag einzeln - in der Praxis nur
-        # beim allerersten Aufruf nach dieser Änderung ein größerer Bereich,
-        # danach höchstens noch ein einzelner neuer Tag (der gestrige,
-        # sobald er "abgeschlossen" ist).
-        gap_start = datetime.strptime(missing_closed_dates[0], "%Y-%m-%d").date()
-        gap_end_exclusive = datetime.strptime(missing_closed_dates[-1], "%Y-%m-%d").date() + timedelta(
-            days=1
-        )
-        fresh = compute_missing(gap_start, gap_end_exclusive)
-
-        session = SessionLocal()
-        try:
-            now = datetime.now(timezone.utc)
-            for date_str in missing_closed_dates:
-                session.merge(
-                    DailyEnergyCache(
-                        field=field_key, date=date_str, kwh=fresh.get(date_str), computed_at=now
-                    )
+    result = read_cached()
+    if all_closed_dates - result.keys():
+        with _energy_cache_lock:
+            # Erneut lesen: eine andere Anfrage kann die Luecke inzwischen
+            # gefuellt haben.
+            result = read_cached()
+            missing_closed_dates = sorted(all_closed_dates - result.keys())
+            if missing_closed_dates:
+                # In EINEM Rutsch nachberechnen (ein Aufruf von compute_missing über
+                # die gesamte Lücke), statt Tag für Tag einzeln - in der Praxis nur
+                # beim allerersten Aufruf nach dieser Änderung ein größerer Bereich,
+                # danach höchstens noch ein einzelner neuer Tag (der gestrige,
+                # sobald er "abgeschlossen" ist).
+                gap_start = datetime.strptime(missing_closed_dates[0], "%Y-%m-%d").date()
+                gap_end_exclusive = datetime.strptime(missing_closed_dates[-1], "%Y-%m-%d").date() + timedelta(
+                    days=1
                 )
-            session.commit()
-        finally:
-            session.close()
-        result.update({d: fresh.get(d) for d in missing_closed_dates})
+                fresh = compute_missing(gap_start, gap_end_exclusive)
+
+                session = SessionLocal()
+                try:
+                    now = datetime.now(timezone.utc)
+                    for date_str in missing_closed_dates:
+                        session.merge(
+                            DailyEnergyCache(
+                                field=field_key, date=date_str, kwh=fresh.get(date_str), computed_at=now
+                            )
+                        )
+                    session.commit()
+                finally:
+                    session.close()
+                result.update({d: fresh.get(d) for d in missing_closed_dates})
 
     today_str = today.strftime("%Y-%m-%d")
     result[today_str] = compute_missing(today, today + timedelta(days=1)).get(today_str)
@@ -1001,24 +1022,26 @@ def _cached_home_source_breakdown(
     """
     field_names = [name for variant in variants for name in variant.fields.values()]
 
-    session = SessionLocal()
-    try:
-        cached_rows = list(
-            session.scalars(
-                select(DailyEnergyCache).where(
-                    DailyEnergyCache.field.in_(field_names),
-                    DailyEnergyCache.date >= earliest.strftime("%Y-%m-%d"),
-                    DailyEnergyCache.date < today.strftime("%Y-%m-%d"),
+    def read_cached() -> dict[str, dict[str, float | None]]:
+        session = SessionLocal()
+        try:
+            cached_rows = list(
+                session.scalars(
+                    select(DailyEnergyCache).where(
+                        DailyEnergyCache.field.in_(field_names),
+                        DailyEnergyCache.date >= earliest.strftime("%Y-%m-%d"),
+                        DailyEnergyCache.date < today.strftime("%Y-%m-%d"),
+                    )
                 )
             )
-        )
-    finally:
-        session.close()
+        finally:
+            session.close()
 
-    # date_str -> Cache-Feldname -> kWh
-    cached: dict[str, dict[str, float | None]] = {}
-    for row in cached_rows:
-        cached.setdefault(row.date, {})[row.field] = row.kwh
+        # date_str -> Cache-Feldname -> kWh
+        by_date: dict[str, dict[str, float | None]] = {}
+        for row in cached_rows:
+            by_date.setdefault(row.date, {})[row.field] = row.kwh
+        return by_date
 
     num_closed_days = (today - earliest).days
     all_closed_dates = {
@@ -1028,45 +1051,52 @@ def _cached_home_source_breakdown(
     # Felder vorliegen - fehlt auch nur eines, wird der Tag
     # sicherheitshalber komplett neu berechnet statt mit einer Luecke
     # weiterverwendet zu werden (analog zu _cached_daily_totals).
-    missing_closed_dates = sorted(
-        d for d in all_closed_dates if not all(name in cached.get(d, {}) for name in field_names)
-    )
+    def missing_dates() -> list[str]:
+        return sorted(
+            d for d in all_closed_dates if not all(name in cached.get(d, {}) for name in field_names)
+        )
 
-    if missing_closed_dates:
-        # Wie bei _cached_daily_totals: die gesamte Luecke in EINEM Rutsch
-        # nachberechnen (ein einziger Rohdaten-Scan fuer alle Varianten
-        # zusammen), statt Tag fuer Tag oder Variante fuer Variante.
-        gap_start = datetime.strptime(missing_closed_dates[0], "%Y-%m-%d").date()
-        gap_end_exclusive = datetime.strptime(
-            missing_closed_dates[-1], "%Y-%m-%d"
-        ).date() + timedelta(days=1)
-        rows = _load_rows_for_range(gap_start, gap_end_exclusive)
+    cached = read_cached()
+    if missing_dates():
+        with _energy_cache_lock:
+            # Erneut lesen, siehe _cached_daily_totals.
+            cached = read_cached()
+            missing_closed_dates = missing_dates()
+            if missing_closed_dates:
+                # Wie bei _cached_daily_totals: die gesamte Luecke in EINEM Rutsch
+                # nachberechnen (ein einziger Rohdaten-Scan fuer alle Varianten
+                # zusammen), statt Tag fuer Tag oder Variante fuer Variante.
+                gap_start = datetime.strptime(missing_closed_dates[0], "%Y-%m-%d").date()
+                gap_end_exclusive = datetime.strptime(
+                    missing_closed_dates[-1], "%Y-%m-%d"
+                ).date() + timedelta(days=1)
+                rows = _load_rows_for_range(gap_start, gap_end_exclusive)
 
-        fresh_by_variant = {
-            variant.name: {day["date"]: day for day in variant.compute(rows)}
-            for variant in variants
-        }
+                fresh_by_variant = {
+                    variant.name: {day["date"]: day for day in variant.compute(rows)}
+                    for variant in variants
+                }
 
-        session = SessionLocal()
-        try:
-            now = datetime.now(timezone.utc)
-            for date_str in missing_closed_dates:
-                for variant in variants:
-                    fresh = fresh_by_variant[variant.name].get(date_str, {})
-                    for out_key, field_name in variant.fields.items():
-                        value = fresh.get(out_key)
-                        cached.setdefault(date_str, {})[field_name] = value
-                        session.merge(
-                            DailyEnergyCache(
-                                field=field_name,
-                                date=date_str,
-                                kwh=value,
-                                computed_at=now,
-                            )
-                        )
-            session.commit()
-        finally:
-            session.close()
+                session = SessionLocal()
+                try:
+                    now = datetime.now(timezone.utc)
+                    for date_str in missing_closed_dates:
+                        for variant in variants:
+                            fresh = fresh_by_variant[variant.name].get(date_str, {})
+                            for out_key, field_name in variant.fields.items():
+                                value = fresh.get(out_key)
+                                cached.setdefault(date_str, {})[field_name] = value
+                                session.merge(
+                                    DailyEnergyCache(
+                                        field=field_name,
+                                        date=date_str,
+                                        kwh=value,
+                                        computed_at=now,
+                                    )
+                                )
+                    session.commit()
+                finally:
+                    session.close()
 
     today_rows = _load_rows_for_range(today, today + timedelta(days=1))
     today_str = today.strftime("%Y-%m-%d")
