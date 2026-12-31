@@ -2,6 +2,30 @@
 
 Änderungen je Version. Vergabe der Nummern: [docs/OPERATIONS.md](docs/OPERATIONS.md#versionen-und-releases).
 
+## v1.1.4 – 2026-12-31
+
+### Behoben
+
+- Ein Import verwirft nur noch die gespeicherten Auswertungen der Tage mit
+  neuen Messwerten statt des ganzen Zeitraums von 35 Tagen
+- Der manuelle Import mit `--commit` aktualisiert auch die Auswertung zur
+  Speicher-Erweiterung
+
+## v1.1.3 – 2026-12-31
+
+### Behoben
+
+- Fehlende Tage werden in Blöcken von höchstens sieben Tagen berechnet, das
+  braucht weniger Arbeitsspeicher
+
+## v1.1.2 – 2026-12-31
+
+### Behoben
+
+- Fehler 500 im Dashboard, wenn mehrere Auswertungen gleichzeitig dieselben
+  fehlenden Tage oder Stunden berechneten. Jetzt rechnet nur noch eine
+  Anfrage, die anderen warten auf das Ergebnis
+
 ## v1.1.1 – 2026-12-31
 
 ### Behoben
@@ -9,15 +33,6 @@
 - Der Logdaten-Abgleich beim Start lud die gesamte Messhistorie in den
   Arbeitsspeicher, bei knapp 1 Mio. Messwerten je Wechselrichter rund 3 GB.
   Er lädt jetzt nur die Messwerte, die er vergleicht
-- Fehler 500 im Dashboard, wenn mehrere Auswertungen gleichzeitig dieselben
-  fehlenden Tage oder Stunden berechneten. Jetzt rechnet nur noch eine
-  Anfrage, die anderen warten auf das Ergebnis
-- Fehlende Tage werden in Blöcken von höchstens sieben Tagen berechnet, das
-  braucht weniger Arbeitsspeicher
-- Ein Import verwirft nur noch die gespeicherten Auswertungen der Tage mit
-  neuen Messwerten statt des ganzen Zeitraums von 35 Tagen
-- Der manuelle Import mit `--commit` aktualisiert auch die Auswertung zur
-  Speicher-Erweiterung
 
 ## v1.1.0 – 2026-12-28
 
