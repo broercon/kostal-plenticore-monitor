@@ -58,6 +58,9 @@ im Code gibt es bewusst nicht:
 - MINOR: neue Funktionen
 - MAJOR: Änderungen, die beim Update Handarbeit verlangen
 
+Jedes Thema bekommt eine eigene Version, auch wenn mehrere zusammen in einem
+Pull Request stehen.
+
 Die laufende Version steht im Dashboard unten auf der Seite. Ein Release:
 
 1. In `CHANGELOG.md` den Abschnitt der neuen Version anlegen und die Änderung
