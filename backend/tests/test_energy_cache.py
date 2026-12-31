@@ -11,17 +11,20 @@ wird.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import inspect, select
 
-from app import daily_summary
+from app import daily_summary, energy_forecast
 from app.daily_summary import _cached_daily_totals, invalidate_energy_cache
 from app.database import SessionLocal, engine
-from app.models import DailyEnergyCache
+from app.models import DailyEnergyCache, Reading
 
 
-def test_cached_daily_totals_computes_gap_in_one_call_then_reuses_cache(client):
+def test_cached_daily_totals_computes_gap_in_chunks_then_reuses_cache(client):
     calls: list[tuple[date, date]] = []
 
     def fake_compute(start: date, end_exclusive: date) -> dict[str, float | None]:
@@ -36,11 +39,14 @@ def test_cached_daily_totals_computes_gap_in_one_call_then_reuses_cache(client):
     earliest = date(2026, 1, 1)
     today = date(2026, 1, 10)
 
-    # Erster Aufruf: die ganze Luecke (1.1. - 9.1., "heute" separat) ist
-    # noch nicht gecacht - genau EIN Aufruf fuer die gesamte Luecke plus
-    # einer fuer "heute", nicht neun Einzelaufrufe.
+    # Erster Aufruf: die Luecke (1.1. - 9.1.) in Bloecken von hoechstens 7
+    # Tagen plus ein Aufruf fuer "heute", nicht neun Einzelaufrufe.
     result1 = _cached_daily_totals("test-field", earliest, today, fake_compute)
-    assert len(calls) == 2  # ein Aufruf fuer die Luecke, einer fuer "heute"
+    assert calls == [
+        (date(2026, 1, 1), date(2026, 1, 8)),
+        (date(2026, 1, 8), date(2026, 1, 10)),
+        (today, date(2026, 1, 11)),
+    ]
     assert result1["2026-01-01"] == 1.5
     assert result1["2026-01-09"] == 1.5
     assert result1["2026-01-10"] == 1.5  # "heute"
@@ -53,6 +59,29 @@ def test_cached_daily_totals_computes_gap_in_one_call_then_reuses_cache(client):
     assert len(calls) == 1
     assert calls[0] == (today, date(2026, 1, 11))
     assert result2 == result1
+
+
+def test_only_missing_days_are_recomputed(client):
+    """Gecachte Tage zwischen zwei Luecken werden nicht erneut geladen."""
+    calls: list[tuple[date, date]] = []
+
+    def fake_compute(start: date, end_exclusive: date) -> dict[str, float | None]:
+        calls.append((start, end_exclusive))
+        days = range((end_exclusive - start).days)
+        return {(start + timedelta(days=i)).isoformat(): 1.0 for i in days}
+
+    earliest, today = date(2026, 1, 1), date(2026, 1, 10)
+    first = _cached_daily_totals("holes", earliest, today, fake_compute)
+    invalidate_energy_cache(date(2026, 1, 2), date(2026, 1, 2))
+    invalidate_energy_cache(date(2026, 1, 6), date(2026, 1, 7))
+    calls.clear()
+
+    assert _cached_daily_totals("holes", earliest, today, fake_compute) == first
+    assert calls == [
+        (date(2026, 1, 2), date(2026, 1, 3)),
+        (date(2026, 1, 6), date(2026, 1, 8)),
+        (today, date(2026, 1, 11)),
+    ]
 
 
 def test_cached_daily_totals_never_caches_today(client):
@@ -160,6 +189,105 @@ def test_build_pv_yield_summary_second_call_only_queries_today(client, monkeypat
     assert span_days == 1
 
 
+def _run_parallel(count: int, target) -> list:
+    """Startet target() in `count` Threads gleichzeitig; Fehler schlagen durch."""
+    barrier = threading.Barrier(count)
+
+    def run():
+        barrier.wait(timeout=10)
+        return target()
+
+    with ThreadPoolExecutor(count) as pool:
+        return [f.result(timeout=30) for f in [pool.submit(run) for _ in range(count)]]
+
+
+def test_parallel_requests_compute_a_gap_only_once(client):
+    """Das Dashboard fragt mehrere Auswertungen gleichzeitig ab. Frueher
+    rechnete jede die Luecke selbst (Speicherbedarf mal Anzahl) und die
+    zweite scheiterte beim Speichern am Primaerschluessel (Fehler 500)."""
+    gap_calls: list[tuple[date, date]] = []
+    earliest, today = date(2026, 1, 1), date(2026, 1, 4)
+
+    def slow_compute(start: date, end_exclusive: date) -> dict[str, float | None]:
+        if start != today:
+            gap_calls.append((start, end_exclusive))
+            time.sleep(0.3)
+        return {f"2026-01-0{day}": 1.0 for day in range(start.day, end_exclusive.day)}
+
+    results = _run_parallel(
+        4, lambda: _cached_daily_totals("parallel-field", earliest, today, slow_compute)
+    )
+    assert gap_calls == [(earliest, today)]
+    assert all(r == results[0] for r in results)
+    assert len(results[0]) == 4
+
+
+def test_parallel_home_breakdown_requests_do_not_collide(client, monkeypatch):
+    gap_calls: list[date] = []
+    earliest, today = date(2026, 1, 1), date(2026, 1, 4)
+
+    def slow_load(start, end_exclusive, **_kwargs):
+        if start != today:
+            gap_calls.append(start)
+            time.sleep(0.3)
+        return []
+
+    monkeypatch.setattr(daily_summary, "_load_rows_for_range", slow_load)
+    variants = (daily_summary._BREAKDOWN_VARIANT, daily_summary._AUTARKY_VARIANT)
+    _run_parallel(
+        3, lambda: daily_summary._cached_home_source_breakdown(earliest, today, variants)
+    )
+    assert gap_calls == [earliest]
+
+
+def test_invalidation_waits_for_a_running_computation(client):
+    """Sonst wuerden Werte aus den alten Rohmesswerten erst NACH dem
+    Loeschen gespeichert und blieben dauerhaft stehen."""
+    started = threading.Event()
+    earliest, today = date(2026, 1, 1), date(2026, 1, 2)
+
+    def slow_compute(start: date, end_exclusive: date) -> dict[str, float | None]:
+        started.set()
+        time.sleep(0.3)
+        return {start.isoformat(): 1.0}
+
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(_cached_daily_totals, "race-field", earliest, today, slow_compute)
+        assert started.wait(timeout=10)
+        invalidate_energy_cache(earliest, earliest)
+        running.result(timeout=30)
+
+    with SessionLocal() as session:
+        assert session.get(DailyEnergyCache, ("race-field", "2026-01-01")) is None
+
+
+def test_parallel_hourly_history_requests_do_not_collide(client, monkeypatch):
+    original = energy_forecast._raw_hourly_pv_average
+
+    def slow_average(since, until):
+        result = original(since, until)
+        time.sleep(0.2)
+        return result
+
+    monkeypatch.setattr(energy_forecast, "_raw_hourly_pv_average", slow_average)
+    since = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with SessionLocal() as session:
+        session.add(
+            Reading(
+                device_id="wr1",
+                device_name="WR 1",
+                timestamp=since + timedelta(minutes=30),
+                pv_power_w=500.0,
+            )
+        )
+        session.commit()
+
+    results = _run_parallel(
+        3, lambda: energy_forecast.load_hourly_pv_history(since, since + timedelta(hours=5))
+    )
+    assert all(r["wr1"][since + timedelta(hours=1)] == 500.0 for r in results)
+
+
 # --- DB-Absicherung: WAL-Modus, timestamp-Index ----------------------------
 
 
@@ -215,6 +343,7 @@ def test_import_invalidates_cache_only_when_rows_actually_changed(client, monkey
             "inserted": 0,
             "updated": 0,
             "skipped": 100,
+            "changed_days": frozenset(),
         }
 
     monkeypatch.setattr(auto_import, "_import_one_device", fake_import_no_change)
@@ -234,10 +363,17 @@ def test_import_invalidates_cache_only_when_rows_actually_changed(client, monkey
             "inserted": 42,
             "updated": 3,
             "skipped": 10,
+            "changed_days": frozenset({date(2026, 2, 2), date(2026, 2, 4), date(2026, 2, 5)}),
         }
 
     monkeypatch.setattr(auto_import, "_import_one_device", fake_import_with_new_rows)
     auto_import._state["running"] = True
     asyncio.run(auto_import._run_import_body())
-    assert invalidated == [(date(2026, 2, 1), date(2026, 2, 5))]
-    assert hourly_invalidated == [(date(2026, 2, 1), date(2026, 2, 5))]
+    # Nur die geaenderten Tage, nicht der ganze Zeitraum 1.-5.2.
+    expected = [
+        (date(2026, 2, 2), date(2026, 2, 2)),
+        (date(2026, 2, 4), date(2026, 2, 5)),
+    ]
+    assert invalidated == expected
+    assert hourly_invalidated == expected
+    assert "changed_days" not in auto_import.get_import_status()["results"][0]

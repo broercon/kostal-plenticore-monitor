@@ -272,10 +272,10 @@ def test_autarky_yearly_comparison_loads_raw_readings_only_once_per_gap(client, 
     res = client.get("/api/readings/autarky-yearly-comparison")
     assert res.status_code == 200
 
-    # Genau EIN Aufruf fuer die (gesamte) historische Luecke plus EIN Aufruf
-    # fuer den laufenden Tag ("heute" wird nie gecacht) - nicht sechs (drei
-    # Anteile x zwei Bereiche), wie vor der Konsolidierung.
-    assert len(calls) == 2
+    # Die Luecke wird in Bloecken geladen, aber jeder Block nur EINMAL - nicht
+    # dreimal (einmal je Anteil), wie vor der Konsolidierung.
+    assert calls
+    assert len(calls) == len(set(calls))
 
 
 def test_autarky_yearly_comparison_rounds_kwh_before_computing_percent(client, frozen_now):

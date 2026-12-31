@@ -40,6 +40,7 @@ from .battery_sizing_config import get_config
 from .config import settings
 from .database import SessionLocal
 from .models import BatterySizingDay, Reading
+from .timeutil import day_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -255,14 +256,7 @@ def load_day_inputs(earliest: date, last_closed: date) -> dict[str, list[list]]:
     missing = [d for d in all_days if d.isoformat() not in cached]
     # Fehlende Tage zu zusammenhängenden Blöcken (max. _COMPUTE_CHUNK_DAYS)
     # zusammenfassen, damit jeder Block nur eine Datenbankabfrage braucht.
-    chunks: list[tuple[date, date]] = []
-    for day in missing:
-        if chunks and chunks[-1][1] == day and (day - chunks[-1][0]).days < _COMPUTE_CHUNK_DAYS:
-            chunks[-1] = (chunks[-1][0], day + timedelta(days=1))
-        else:
-            chunks.append((day, day + timedelta(days=1)))
-
-    for chunk_start, chunk_end in chunks:
+    for chunk_start, chunk_end in day_chunks(missing, _COMPUTE_CHUNK_DAYS):
         fresh = _load_slot_rows(chunk_start, chunk_end)
         now = datetime.now(timezone.utc)
         session = SessionLocal()

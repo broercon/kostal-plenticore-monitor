@@ -41,7 +41,8 @@ import asyncio
 import csv
 import io
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -343,36 +344,18 @@ def main() -> None:
         )
         return
 
-    inserted, updated, skipped = import_rows(
-        args.device_id, args.device_name or args.device_id, rows
-    )
-    if inserted > 0 or updated > 0:
-        # Der automatische Import invalidiert beide abgeleiteten Caches in
-        # auto_import.py. Der hier dokumentierte manuelle --commit-Pfad muss
-        # dasselbe tun, sonst bleiben bereits berechnete Tages- bzw.
-        # Stundenwerte trotz der gerade importierten Rohdaten unveraendert.
-        from .config import settings
-        from .daily_summary import invalidate_energy_cache
-        from .energy_forecast import invalidate_hourly_pv_cache
+    result = import_rows(args.device_id, args.device_name or args.device_id, rows)
+    # Wie der automatische Import: ohne das blieben bereits berechnete Tages-
+    # bzw. Stundenwerte trotz der gerade importierten Rohdaten unveraendert.
+    from .auto_import import invalidate_caches
 
-        local_tz = ZoneInfo(settings.timezone_name)
-        imported_dates = [row["timestamp"].astimezone(local_tz).date() for row in rows]
-        start_date = min(imported_dates)
-        end_date = max(imported_dates)
-        try:
-            invalidate_energy_cache(start_date, end_date)
-        except Exception:  # noqa: BLE001
-            logger.exception("Konnte Energie-Zeitraum-Cache nach Import nicht invalidieren")
-        try:
-            invalidate_hourly_pv_cache(start_date, end_date)
-        except Exception:  # noqa: BLE001
-            logger.exception("Konnte stuendlichen PV-Historie-Cache nach Import nicht invalidieren")
+    invalidate_caches(result.changed_days, args.device_name or args.device_id)
     logger.info(
         "Import fertig: %d neue Zeilen gespeichert, %d bestehende Zeilen "
         "nachtraeglich befuellt, %d unveraendert.",
-        inserted,
-        updated,
-        skipped,
+        result.inserted,
+        result.updated,
+        result.skipped,
     )
 
 
@@ -386,9 +369,28 @@ ROW_FIELDS = [
 ]
 
 
-def import_rows(device_id: str, device_name: str, rows: list[dict]) -> tuple[int, int, int]:
-    """Schreibt geparste Logdaten-Zeilen in die DB. Gibt (inserted, updated,
-    skipped) zurueck.
+# So viele Logdaten-Zeilen werden auf einmal mit der Datenbank abgeglichen.
+# Frueher lud der Import dafuer ALLE Messwerte des Geraets als ORM-Objekte -
+# bei knapp 1 Mio. Zeilen rund 3 GB Arbeitsspeicher bei jedem Start.
+IMPORT_BATCH_ROWS = 1000
+
+
+# Ein Messwert wirkt bis zu 30 Minuten weit (groesste Luecke, ueber die noch
+# integriert wird, siehe aggregation.MAX_INTEGRATION_GAP_HOURS). Kurz vor oder
+# nach Mitternacht aendert er deshalb auch den Nachbartag.
+_NEIGHBOUR_REACH = timedelta(minutes=30)
+
+
+class ImportResult(NamedTuple):
+    inserted: int
+    updated: int
+    skipped: int
+    # Lokale Kalendertage, deren Auswertungen sich geaendert haben koennen.
+    changed_days: frozenset[date] = frozenset()
+
+
+def import_rows(device_id: str, device_name: str, rows: list[dict]) -> ImportResult:
+    """Schreibt geparste Logdaten-Zeilen in die DB.
 
     Fuer bereits vorhandene Zeitstempel werden NUR Felder nachtraeglich
     befuellt, die dort aktuell NULL sind (z.B. weil ein frueherer Import mit
@@ -400,55 +402,76 @@ def import_rows(device_id: str, device_name: str, rows: list[dict]) -> tuple[int
     """
     from sqlalchemy import select
 
+    from .config import settings
     from .database import SessionLocal, init_db
     from .models import Reading
+
+    local_tz = ZoneInfo(settings.timezone_name)
+    changed_days: set[date] = set()
+
+    def mark_changed(ts: datetime) -> None:
+        for moment in (ts - _NEIGHBOUR_REACH, ts + _NEIGHBOUR_REACH):
+            changed_days.add(moment.astimezone(local_tz).date())
 
     init_db()
     session = SessionLocal()
     try:
-        # Fuer den Abgleich unten muessen beide Seiten dieselbe Form haben
-        # (zonenbehaftet, UTC) - sonst wuerde der Vergleich
-        # existing_by_ts[ts] nie treffen und der Import saemtliche bereits
-        # vorhandenen Zeilen ein zweites Mal einfuegen.
-        existing_by_ts: dict[datetime, Reading] = {}
-        for reading in session.scalars(
-            select(Reading).where(Reading.device_id == device_id)
-        ):
-            ts = reading.timestamp
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            existing_by_ts[ts] = reading
-
         inserted = 0
         updated = 0
         skipped = 0
-        for r in rows:
-            ts = r["timestamp"]
-            existing = existing_by_ts.get(ts)
-            if existing is None:
-                new_reading = Reading(
-                    device_id=device_id,
-                    device_name=device_name,
-                    timestamp=ts,
-                    **{f: r[f] for f in ROW_FIELDS},
+        for start in range(0, len(rows), IMPORT_BATCH_ROWS):
+            batch = rows[start : start + IMPORT_BATCH_ROWS]
+            # Fuer den Abgleich unten muessen beide Seiten dieselbe Form
+            # haben (zonenbehaftet, UTC) - sonst wuerde der Vergleich
+            # existing_by_ts[ts] nie treffen und der Import saemtliche
+            # bereits vorhandenen Zeilen ein zweites Mal einfuegen.
+            existing_by_ts: dict[datetime, Reading] = {}
+            for reading in session.scalars(
+                select(Reading).where(
+                    Reading.device_id == device_id,
+                    Reading.timestamp.in_([r["timestamp"] for r in batch]),
                 )
-                session.add(new_reading)
-                existing_by_ts[ts] = new_reading  # Schutz gegen Duplikate in derselben Datei
-                inserted += 1
-                continue
+            ):
+                ts = reading.timestamp
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                existing_by_ts[ts] = reading
 
-            changed = False
-            for f in ROW_FIELDS:
-                if getattr(existing, f) is None and r[f] is not None:
-                    setattr(existing, f, r[f])
-                    changed = True
-            if changed:
-                updated += 1
-            else:
-                skipped += 1
+            for r in batch:
+                ts = r["timestamp"]
+                existing = existing_by_ts.get(ts)
+                if existing is None:
+                    new_reading = Reading(
+                        device_id=device_id,
+                        device_name=device_name,
+                        timestamp=ts,
+                        **{f: r[f] for f in ROW_FIELDS},
+                    )
+                    session.add(new_reading)
+                    existing_by_ts[ts] = new_reading  # Schutz gegen Duplikate in derselben Datei
+                    inserted += 1
+                    mark_changed(ts)
+                    continue
+
+                changed = False
+                for f in ROW_FIELDS:
+                    if getattr(existing, f) is None and r[f] is not None:
+                        setattr(existing, f, r[f])
+                        changed = True
+                if changed:
+                    updated += 1
+                    mark_changed(ts)
+                else:
+                    skipped += 1
+
+            # In die Datenbank schreiben (noch ohne Commit, der Import bleibt
+            # ein Ganzes) und die Objekte loslassen. Duplikate ueber
+            # Blockgrenzen hinweg findet die Abfrage des naechsten Blocks.
+            session.flush()
+            session.expunge_all()
 
         session.commit()
-        return inserted, updated, skipped
+        return ImportResult(inserted, updated, skipped, frozenset(changed_days))
     finally:
         session.close()
 
