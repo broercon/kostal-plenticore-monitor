@@ -42,7 +42,7 @@ einziger erfolgreicher Abruf zustande (Standard: `max(5 Minuten, 20 ×
 POLL_INTERVAL_SECONDS)`), startet die App das Polling **intern selbst neu** –
 sie bricht den womöglich hängenden Abruf ab, baut die Geräteverbindungen
 frisch auf und pollt weiter, ohne dass ein manueller Container-Neustart
-(`docker compose up -d --build`) nötig ist. Das fängt auch seltene *Hänger*
+(`docker compose build --pull && docker compose up -d`) nötig ist. Das fängt auch seltene *Hänger*
 ab, bei denen der Prozess zwar noch läuft (also `restart: unless-stopped`
 nicht greift), aber keine neuen Daten mehr liefert. Falls ein
 Wechselrichter nachts nur schläft, ist der Neustart unschädlich – es wird
@@ -71,7 +71,7 @@ Die laufende Version steht im Dashboard unten auf der Seite. Ein Release:
 5. `./scripts/ausrollen.sh`
 
 `ausrollen.sh` baut das Image, startet den Container neu und nennt das Image
-zusätzlich nach der Version. Ein einfaches `docker compose up -d --build`
+zusätzlich nach der Version. Ein einfaches `docker compose build --pull && docker compose up -d`
 funktioniert weiterhin, zeigt aber „Version unbekannt“. Zurück auf eine frühere
 Version:
 

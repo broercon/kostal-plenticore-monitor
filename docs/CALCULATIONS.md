@@ -454,8 +454,8 @@ Für die AC-basierte Hausverbrauchs-Berechnung erfasst die App seit diesem
 Update zusätzlich `devices:local:ac/P` je Wechselrichter (`ac_power_w`). Die
 bestehende `readings`-Tabelle wird beim nächsten Start automatisch um diese
 Spalte ergänzt (einfaches `ALTER TABLE`, keine bestehenden Daten gehen
-verloren oder werden verändert) – ein normales `docker compose up -d
---build` reicht aus. Für Messwerte von vor diesem Update bleibt das Feld
+verloren oder werden verändert) – ein normales
+`docker compose build --pull && docker compose up -d` reicht aus. Für Messwerte von vor diesem Update bleibt das Feld
 leer (`NULL`); für diese greift automatisch die [ältere Fallback-Formel](#die-lösung-dieser-app).
 
 ### Neue Felder pv1_power_w/pv2_power_w/pv3_power_w (rein informativ)

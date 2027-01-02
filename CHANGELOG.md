@@ -2,6 +2,13 @@
 
 Änderungen je Version. Vergabe der Nummern: [docs/OPERATIONS.md](docs/OPERATIONS.md#versionen-und-releases).
 
+## v1.1.5 – 2027-01-02
+
+### Sicherheit
+
+- `ausrollen.sh` baut mit `--pull`. Vorher blieb das Basis-Image auf dem lokal
+  vorhandenen Stand, ohne dessen Sicherheitsupdates
+
 ## v1.1.4 – 2026-12-31
 
 ### Behoben

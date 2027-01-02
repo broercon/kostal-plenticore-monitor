@@ -231,7 +231,7 @@ inzwischen dazugekommenen Messwerte nachzuziehen.
 ### 3. Starten
 
 ```bash
-docker compose up -d --build
+docker compose build --pull && docker compose up -d
 ```
 
 Danach ist das Dashboard unter `http://<ip-des-servers>:8000` erreichbar,
@@ -339,7 +339,7 @@ Oberfläche automatisch den Dialog zum Ändern dieses Passworts.
 Bereits vorhandene Messwerte (`data/kostal.db`) bleiben beim Update
 vollständig erhalten: die App legt beim Start nur die neu hinzugekommenen
 Tabellen (`users`, `sessions`) an, die bestehende `readings`-Tabelle wird
-dabei nicht angefasst. Ein einfaches `docker compose up -d --build` reicht
+dabei nicht angefasst. Ein einfaches `docker compose build --pull && docker compose up -d` reicht
 aus, um die neuen Tabellen zu ergänzen und die drei Standardnutzer
 anzulegen – die komplette bisherige Historie bleibt wie gewohnt abrufbar.
 

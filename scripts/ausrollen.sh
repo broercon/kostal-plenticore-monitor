@@ -12,7 +12,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 APP_VERSION="$(git describe --tags --match 'v[0-9]*' --always --dirty)"
 export APP_VERSION
 
-docker compose up -d --build
+# --pull holt das aktuelle Basis-Image samt Sicherheitsupdates. Ohne den
+# Schalter baut Docker auf dem lokal vorhandenen, womoeglich alten Stand weiter.
+docker compose build --pull
+docker compose up -d
 
 # So bleibt der Stand als Rueckweg erhalten.
 image="$(docker compose config --images)"
