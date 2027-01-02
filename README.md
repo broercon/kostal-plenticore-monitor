@@ -71,7 +71,7 @@ Technische Modul- oder Dachangaben sind nicht erforderlich. Details stehen in de
 4. Anwendung starten:
 
 ```bash
-docker compose up -d --build
+docker compose build --pull && docker compose up -d
 ```
 
 Das Dashboard ist anschließend unter
@@ -117,7 +117,7 @@ Erklärung steht unter
 
 ```bash
 git pull --ff-only
-docker compose up -d --build
+docker compose build --pull && docker compose up -d
 docker compose down
 ```
 
